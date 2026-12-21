@@ -18,6 +18,11 @@ if (!isServer) exitWith {
 
 diag_log "[BATTLE] Initializing OPFOR death monitoring...";
 
+// Debug toggle for development. Keep disabled in live missions.
+if (isNil "BATTLE_debug") then {
+    BATTLE_debug = false;
+};
+
 // ============================================================================
 // DATA STORAGE
 // ============================================================================
@@ -265,27 +270,20 @@ BATTLE_fnc_resetIntelligence = {
 // Function: Track OPFOR death
 BATTLE_fnc_trackOpforDeath = {
     params ["_unit", "_killer", "_instigator"];
+
+    // Fast type filter to avoid processing irrelevant entities
+    if (!(_unit isKindOf "Man" || _unit isKindOf "LandVehicle" || _unit isKindOf "Air" || _unit isKindOf "Ship")) exitWith {};
     
     // Check multiple ways to determine if unit is OPFOR
     private _unitSide = side _unit;
     private _groupSide = side group _unit;
     private _isOpfor = (_unitSide == east || _groupSide == east);
     
-    // Debug: Show what we received
-    systemChat format ["[BATTLE Debug] Death: %1, unitSide: %2, groupSide: %3, isOPFOR: %4", 
-        typeOf _unit, _unitSide, _groupSide, _isOpfor];
-    
     // Only track OPFOR deaths
-    if (!_isOpfor) exitWith {
-        systemChat format ["[BATTLE Debug] Not OPFOR, skipping."];
-    };
-    
-    systemChat "[BATTLE Debug] OPFOR death confirmed, processing...";
+    if (!_isOpfor) exitWith {};
     
     // Analyze what killed the unit
     private _killerType = [_unit, _killer, _instigator] call BATTLE_fnc_analyzeKiller;
-    
-    systemChat format ["[BATTLE Debug] Killer type determined: %1", _killerType];
     
     // Update death counters
     private _killedBy = BATTLE_opforDeaths get "killedBy";
@@ -299,9 +297,9 @@ BATTLE_fnc_trackOpforDeath = {
     // Update threat assessment
     [] call BATTLE_fnc_updateThreatAssessment;
     
-    // Simple announcement
-    systemChat format ["[BATTLE] OPFOR killed by %1 (Total: %2)", 
-        toUpper _killerType, _totalDeaths + 1];
+    if (BATTLE_debug) then {
+        systemChat format ["[BATTLE Debug] OPFOR killed by %1 (Total: %2)", toUpper _killerType, _totalDeaths + 1];
+    };
     
     publicVariable "BATTLE_opforDeaths";
 };
@@ -411,10 +409,15 @@ BATTLE_fnc_generateDeathReport = {
 // Set up entity killed event handler
 addMissionEventHandler ["EntityKilled", {
     params ["_unit", "_killer", "_instigator", "_useEffects"];
-    
-    // Debug: Show all deaths
-    systemChat format ["[BATTLE Debug] EntityKilled fired: %1 killed by %2", 
-        typeOf _unit, if (isNull _killer) then {"null"} else {typeOf _killer}];
+
+    // Fast pre-filter: only process unit categories this system cares about
+    if (isNull _unit) exitWith {};
+    if (!(_unit isKindOf "Man" || _unit isKindOf "LandVehicle" || _unit isKindOf "Air" || _unit isKindOf "Ship")) exitWith {};
+
+    // Fast pre-filter: only OPFOR-side losses
+    private _unitSide = side _unit;
+    private _groupSide = side group _unit;
+    if !(_unitSide == east || _groupSide == east) exitWith {};
     
     // Track OPFOR deaths
     [_unit, _killer, _instigator] call BATTLE_fnc_trackOpforDeath;

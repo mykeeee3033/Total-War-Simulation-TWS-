@@ -7,6 +7,13 @@
     for realistic A-10 airstrikes on player position.
 */
 
+if (!isServer) exitWith { systemChat "[AIR] Run air support on the server."; };
+if (isNil "INVASION_primaryBeach" || {!(INVASION_primaryBeach in allMapMarkers)}) exitWith {
+    systemChat "[AIR] No selected beach. Run invasion_overlord.sqf first.";
+};
+private _operationId = missionNamespace getVariable ["INVASION_activeOperationId", ""];
+if (_operationId == "") exitWith { systemChat "[AIR] No active invasion."; };
+
 // Global variables for air support system
 INVASION_airDebugEnabled = true;
 
@@ -22,14 +29,19 @@ INVASION_milCAS = {
         ["_vehicle","JS_JC_FA18E"],
         ["_type",2]
     ];
-    
+
+    // Fallback to the vanilla Stealth Fighter if the modded CAS aircraft is not loaded.
+    if (!isClass (configFile >> "CfgVehicles" >> _vehicle)) then {
+        _vehicle = "B_Plane_Fighter_01_F";
+    };
+
     private _logic = "Logic" createVehicleLocal _position;
     _logic setDir _direction;
     _logic setVariable ["vehicle",_vehicle];
     _logic setVariable ["type",_type];
-    
+
     [_logic,nil,true] call BIS_fnc_moduleCAS;
-    
+
     deleteVehicle _logic;
 };
 
@@ -39,14 +51,11 @@ INVASION_milCAS = {
     Returns: Random position array or player position as fallback
 */
 INVASION_getRandomBeachPosition = {
-    private _beachMarker = "beach_0";
+    private _beachMarker = INVASION_primaryBeach;
     private _markerPos = getMarkerPos _beachMarker;
     
     // Check if beach_0 marker exists
-    if (_markerPos isEqualTo [0,0,0]) then {
-        systemChat "[AIR] beach_0 marker not found, using player position as fallback";
-        (getPos player)
-    };
+    if !(_beachMarker in allMapMarkers) exitWith { [] };
     
     // Get marker size and shape
     private _markerSize = getMarkerSize _beachMarker;
@@ -79,13 +88,13 @@ INVASION_getRandomBeachPosition = {
     Returns: Array of OPFOR target positions or empty array if none found
 */
 INVASION_detectOpforTargets = {
-    private _beachMarker = "beach_0";
+    private _beachMarker = INVASION_primaryBeach;
     private _markerPos = getMarkerPos _beachMarker;
     private _opforTargets = [];
     
     // Check if beach_0 marker exists
-    if (_markerPos isEqualTo [0,0,0]) then {
-        systemChat "[AIR] beach_0 marker not found for target detection";
+    if !(_beachMarker in allMapMarkers) exitWith {
+        systemChat "[AIR] Selected beach marker not found for target detection";
         []
     };
     
@@ -109,7 +118,7 @@ INVASION_detectOpforTargets = {
     } forEach _opforUnits;
     
     if (INVASION_airDebugEnabled) then {
-        systemChat format ["[AIR] OPFOR targets detected in beach_0: %1", count _opforTargets];
+        systemChat format ["[AIR] OPFOR targets detected in %1: %2", _beachMarker, count _opforTargets];
         if (count _opforTargets > 0) then {
             systemChat "[AIR] Priority targeting: OPFOR forces";
         } else {
@@ -129,7 +138,7 @@ INVASION_getTargetPosition = {
     private _opforTargets = call INVASION_detectOpforTargets;
     
     // If OPFOR targets found, select one randomly
-    if (count _opforTargets > 0) then {
+    if (count _opforTargets > 0) exitWith {
         private _targetPos = selectRandom _opforTargets;
         systemChat "[AIR] Targeting OPFOR forces in beach area";
         _targetPos
@@ -166,7 +175,8 @@ INVASION_executeMilCAS = {
     [_targetPos, _direction, "JS_JC_FA18E", 2] call INVASION_milCAS;
     
     // Clean up marker after strike
-    [] spawn {
+    [_markerName] spawn {
+        params ["_markerName"];
         sleep 25;
         deleteMarkerLocal _markerName;
     };
@@ -178,18 +188,24 @@ INVASION_executeMilCAS = {
     Main Air Support Execution - AUTO EXECUTE WITH INTELLIGENT TARGETING
 */
 systemChat "[AIR] Initializing Integrated Air Support system...";
-systemChat "[AIR] Target: OPFOR priority, beach_0 fallback";
+systemChat format ["[AIR] Target: OPFOR priority near %1", INVASION_primaryBeach];
 systemChat "[AIR] Aircraft: F/A-18E Super Hornet";
 systemChat "[AIR] Ordnance: Guns & Missiles";
 
 // Execute F/A-18E CAS on optimal target position automatically
-systemChat "[AIR] F/A-18E Close Air Support - 10 strikes incoming at beach_0 area...";
-[] spawn {
+systemChat format ["[AIR] Close Air Support - 10 strikes incoming at %1...", INVASION_primaryBeach];
+INVASION_airStrikeHandle = [_operationId] spawn {
+    params ["_operationId"];
     for "_i" from 1 to 10 do {
+        if ((missionNamespace getVariable ["INVASION_activeOperationId", ""]) != _operationId) exitWith {};
         systemChat format ["[AIR] Strike %1/10 launching in 3 seconds...", _i];
         sleep 3;
+        if ((missionNamespace getVariable ["INVASION_activeOperationId", ""]) != _operationId) exitWith {};
         
         private _targetPos = call INVASION_getTargetPosition;
+        if (count _targetPos < 2) exitWith {
+            systemChat "[AIR] Selected beach is unavailable; remaining strikes cancelled.";
+        };
         private _randomHeading = random 360;  // Randomize approach direction
         [_targetPos, _randomHeading] call INVASION_executeMilCAS;
         systemChat format ["[AIR] Strike %1/10 launched! Approach: %2°", _i, _randomHeading];
@@ -200,7 +216,9 @@ systemChat "[AIR] F/A-18E Close Air Support - 10 strikes incoming at beach_0 are
         };
     };
     
-    systemChat "[AIR] All 10 F/A-18E strikes completed! Beach bombardment finished.";
+    if ((missionNamespace getVariable ["INVASION_activeOperationId", ""]) == _operationId) then {
+        systemChat "[AIR] Air support sequence finished.";
+    };
 };
 
-systemChat "[AIR] Integrated Air Support system ACTIVE - 10 F/A-18E strikes launching at beach_0!";
+systemChat format ["[AIR] Integrated Air Support system ACTIVE at %1!", INVASION_primaryBeach];

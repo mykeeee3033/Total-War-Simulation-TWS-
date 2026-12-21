@@ -35,7 +35,27 @@ private _staticDefenseClasses = [
     "B_Mortar_01_F",
     "B_HMG_01_F",
     "B_GMG_01_F",
+    "Land_RepairDepot_01_tan_F",
     "B_static_designator_01_F"
+];
+
+// Never virtualize these radar systems (empty or occupied)
+private _excludedRadarClasses = [
+    "O_Radar_System_02_F",
+    "B_Radar_System_01_F"
+];
+//Game objects needed for other scripts
+private _excludedGameObjectClasses = [
+    "Land_RepairDepot_01_tan_F",
+    "Land_RepairDepot_01_green_F"
+];
+
+// Never virtualize these supply crates
+private _excludedCrateClasses = [
+    "O_supplyCrate_F",
+    "B_supplyCrate_F",
+    "O_CargoNet_01_ammo_F",
+    "CargoNet_01_box_F"
 ];
 
 private _staticCount = 0;
@@ -43,6 +63,9 @@ private _staticCount = 0;
 {
     private _vehicle = _x;
     private _isStaticDefense = false;
+    private _isExcludedRadar = (typeOf _vehicle) in _excludedRadarClasses;
+    private _isExcludedCrate = (typeOf _vehicle) in _excludedCrateClasses;
+    private _isExcludedCrate = (typeOf _vehicle) in _excludedGameObjectClasses;
     
     // Check if vehicle is a static defense type
     {
@@ -66,7 +89,7 @@ private _staticCount = 0;
         };
     };
     
-    if (_isStaticDefense && (_vehicle getVariable ["profileID", ""]) == "") then {
+    if (_isStaticDefense && !_isExcludedRadar && !_isExcludedCrate && (_vehicle getVariable ["profileID", ""]) == "") then {
         
         private _crew = crew _vehicle;
         if (count _crew > 0) then {

@@ -24,14 +24,150 @@ diag_log "[Resources] Initializing Basic Resource System...";
 // Initialize faction resources: [fuel, supplies, fabrication, manpower, electricity]
 if (isNil "RES_factionResources") then {
     RES_factionResources = createHashMap;
-    RES_factionResources set ["BLUFOR", [0, 0, 0, 21, 0]];
-    RES_factionResources set ["OPFOR", [0, 0, 1000, 21, 0]];
+    RES_factionResources set ["BLUFOR", [0, 0, 0, 0, 0]];
+    RES_factionResources set ["OPFOR", [0, 0, 0, 0, 0]];
     publicVariable "RES_factionResources";
 };
 
 // Resource names for display
 RES_resourceNames = ["Fuel", "Supplies", "Fabrication", "Manpower", "Electricity"];
 publicVariable "RES_resourceNames";
+
+// ============================================================================
+// DIRECT INIDBI2 RESOURCE EXPORT (LOGISTICS PIPELINE)
+// ============================================================================
+
+if (isNil "RES_export_dbName") then { RES_export_dbName = "TWS_LogisticsIntel"; };
+if (isNil "RES_export_sectionMeta") then { RES_export_sectionMeta = "ResourceMeta"; };
+if (isNil "RES_export_sectionData") then { RES_export_sectionData = "Resources"; };
+if (isNil "RES_export_sectionObjects") then { RES_export_sectionObjects = "ResourceObjects"; };
+if (isNil "RES_export_sectionEvents") then { RES_export_sectionEvents = "ResourceEvents"; };
+if (isNil "RES_export_interval") then { RES_export_interval = 300; };
+if (isNil "RES_export_cycle") then { RES_export_cycle = 0; };
+if (isNil "RES_export_running") then { RES_export_running = false; };
+if (isNil "RES_export_objectKeyMap") then { RES_export_objectKeyMap = createHashMap; };
+if (isNil "RES_export_objectCounter") then { RES_export_objectCounter = 0; };
+if (isNil "RES_resourceObjectsSnapshot") then { RES_resourceObjectsSnapshot = createHashMap; };
+if (isNil "RES_lastCycleEvents") then { RES_lastCycleEvents = []; };
+if (isNil "RES_lastCycleObjectDelta") then { RES_lastCycleObjectDelta = createHashMap; };
+if (isNil "RES_lastCycleResourceDelta") then { RES_lastCycleResourceDelta = createHashMap; };
+
+RES_fnc_exportInitIniDB = {
+    if (!isNil "RES_iniDB") exitWith {true};
+
+    if (isNil "OO_INIDBI") exitWith {
+        diag_log "[Resources][EXPORT] OO_INIDBI not found. Direct resource export disabled.";
+        false
+    };
+
+    RES_iniDB = ["new", RES_export_dbName] call OO_INIDBI;
+    if (isNil "RES_iniDB") exitWith {
+        diag_log format ["[Resources][EXPORT] Failed to open INIDBI2 DB: %1", RES_export_dbName];
+        false
+    };
+
+    true
+};
+
+RES_fnc_exportWrite = {
+    params ["_section", "_key", "_value"];
+    if (isNil "RES_iniDB") exitWith {false};
+    ["write", [_section, _key, _value]] call RES_iniDB;
+    true
+};
+
+RES_fnc_zeroResourceVector = {
+    [0, 0, 0, 0, 0]
+};
+
+RES_fnc_addDelta = {
+    params ["_deltaMap", "_faction", "_resourceIndex", "_amount"];
+    if !(_faction in ["BLUFOR", "OPFOR"]) exitWith {};
+
+    private _vec = _deltaMap getOrDefault [_faction, [] call RES_fnc_zeroResourceVector];
+    private _cur = _vec param [_resourceIndex, 0];
+    _vec set [_resourceIndex, _cur + _amount];
+    _deltaMap set [_faction, _vec];
+};
+
+RES_fnc_getObjectExportKey = {
+    params ["_object"];
+
+    private _ref = str _object;
+    private _existing = RES_export_objectKeyMap getOrDefault [_ref, ""];
+    if (_existing != "") exitWith {_existing};
+
+    RES_export_objectCounter = RES_export_objectCounter + 1;
+    private _key = format ["RESOBJ_%1", RES_export_objectCounter];
+    RES_export_objectKeyMap set [_ref, _key];
+    _key
+};
+
+RES_fnc_exportResourcesSnapshot = {
+    private _ready = [] call RES_fnc_exportInitIniDB;
+    if (!_ready) exitWith {false};
+
+    private _keys = keys RES_factionResources;
+    private _activeFactions = [];
+
+    {
+        private _faction = _x;
+        private _res = RES_factionResources getOrDefault [_faction, [0,0,0,0,0]];
+        private _record = [
+            _res param [0, 0],
+            _res param [1, 0],
+            _res param [2, 0],
+            _res param [3, 0],
+            _res param [4, 0],
+            time
+        ];
+
+        [RES_export_sectionData, _faction, str _record] call RES_fnc_exportWrite;
+        _activeFactions pushBack _faction;
+    } forEach _keys;
+
+    private _objDeltaOpfor = RES_lastCycleObjectDelta getOrDefault ["OPFOR", [] call RES_fnc_zeroResourceVector];
+    private _objDeltaBlufor = RES_lastCycleObjectDelta getOrDefault ["BLUFOR", [] call RES_fnc_zeroResourceVector];
+    private _resDeltaOpfor = RES_lastCycleResourceDelta getOrDefault ["OPFOR", [] call RES_fnc_zeroResourceVector];
+    private _resDeltaBlufor = RES_lastCycleResourceDelta getOrDefault ["BLUFOR", [] call RES_fnc_zeroResourceVector];
+
+    [RES_export_sectionMeta, "LastCycleObjectDelta_OPFOR", str _objDeltaOpfor] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "LastCycleObjectDelta_BLUFOR", str _objDeltaBlufor] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "LastCycleResourceDelta_OPFOR", str _resDeltaOpfor] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "LastCycleResourceDelta_BLUFOR", str _resDeltaBlufor] call RES_fnc_exportWrite;
+
+    private _activeObjectKeys = [];
+    {
+        private _objKey = _x;
+        private _record = RES_resourceObjectsSnapshot get _objKey;
+        if (!isNil "_record") then {
+            [RES_export_sectionObjects, _objKey, str _record] call RES_fnc_exportWrite;
+            _activeObjectKeys pushBack _objKey;
+        };
+    } forEach (keys RES_resourceObjectsSnapshot);
+
+    [RES_export_sectionMeta, "ActiveResourceObjectKeys", str _activeObjectKeys] call RES_fnc_exportWrite;
+
+    private _eventKeys = [];
+    {
+        private _event = _x;
+        private _eventKey = format ["EVT_%1_%2", RES_export_cycle, _forEachIndex + 1];
+        [RES_export_sectionEvents, _eventKey, str _event] call RES_fnc_exportWrite;
+        _eventKeys pushBack _eventKey;
+    } forEach RES_lastCycleEvents;
+
+    [RES_export_sectionMeta, "ActiveResourceEventKeys", str _eventKeys] call RES_fnc_exportWrite;
+
+    RES_export_cycle = RES_export_cycle + 1;
+    [RES_export_sectionMeta, "LastExportTime", time] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "UpdateInterval", RES_export_interval] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "FactionCount", count _activeFactions] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "ActiveFactions", str _activeFactions] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "ExportCycle", RES_export_cycle] call RES_fnc_exportWrite;
+    [RES_export_sectionMeta, "ScenarioClosed", 0] call RES_fnc_exportWrite;
+
+    true
+};
 
 // ============================================================================
 // CORE FUNCTIONS
@@ -55,6 +191,8 @@ RES_fnc_setResource = {
     
     private _resourceName = RES_resourceNames select _resourceIndex;
     systemChat format ["[Resources] %1 %2 set to %3", _faction, _resourceName, _amount];
+
+    [] call RES_fnc_exportResourcesSnapshot;
 };
 
 // Add/subtract resources
@@ -72,6 +210,27 @@ RES_fnc_modifyResource = {
     private _resourceName = RES_resourceNames select _resourceIndex;
     private _change = if (_amount >= 0) then {format ["+%1", _amount]} else {format ["%1", _amount]};
     systemChat format ["[Resources] %1 %2 %3 (now %4)", _faction, _resourceName, _change, _new];
+
+    [] call RES_fnc_exportResourcesSnapshot;
+};
+
+if (!RES_export_running) then {
+    RES_export_running = true;
+    [] spawn {
+        while {RES_export_running} do {
+            [] call RES_fnc_exportResourcesSnapshot;
+            sleep RES_export_interval;
+        };
+    };
+};
+
+if (isNil "RES_export_endMissionEH") then {
+    RES_export_endMissionEH = addMissionEventHandler ["Ended", {
+        RES_export_running = false;
+        if (!isNil "RES_iniDB") then {
+            ["write", [RES_export_sectionMeta, "ScenarioClosed", 1]] call RES_iniDB;
+        };
+    }];
 };
 
 // ============================================================================
@@ -84,6 +243,28 @@ RES_buildingProduction set ["Land_dp_transformer_F", [4, 10]];        // Electri
 RES_buildingProduction set ["Land_DPP_01_smallFactory_F", [1, 8]];    // Supplies, 8 points
 RES_buildingProduction set ["Land_Factory_Main_F", [0, 12]];          // Fuel, 12 points
 RES_buildingProduction set ["Land_Factory_02_F", [2, 6]];             // Fabrication, 6 points
+RES_buildingProduction set ["Land_i_Barracks_V2_F", [3, 20]];         // Manpower, 20 points
+
+// Optional per-building destruction penalties (defaults to pointsPerBuilding * 10)
+RES_buildingDestructionPenalty = createHashMap;
+RES_buildingDestructionPenalty set ["Land_dp_transformer_F", 100];
+RES_buildingDestructionPenalty set ["Land_DPP_01_smallFactory_F", 80];
+RES_buildingDestructionPenalty set ["Land_Factory_Main_F", 120];
+RES_buildingDestructionPenalty set ["Land_Factory_02_F", 60];
+RES_buildingDestructionPenalty set ["Land_i_Barracks_V2_F", 200];
+
+// Debug marker controls for resource objects
+if (isNil "RES_debugObjectMarkers") then {
+    RES_debugObjectMarkers = true;
+};
+
+if (isNil "RES_debugMarkerPrefix") then {
+    RES_debugMarkerPrefix = "RES_OBJDBG_";
+};
+
+if (isNil "RES_debugMarkerDuration") then {
+    RES_debugMarkerDuration = 20;
+};
 
 // Track building states (alive/destroyed)
 if (isNil "RES_buildingStates") then {
@@ -172,101 +353,6 @@ RES_fnc_getSectorControl = {
     _result
 };
 
-// Create destruction effects (thick black smoke and fires)
-RES_fnc_createDestructionEffects = {
-    params ["_building", "_buildingType"];
-    
-    private _buildingPos = getPosATL _building;
-    private _effects = [];
-    
-    systemChat format ["[Resources] Creating destruction effects for %1", _buildingType];
-    
-    // Create long-distance visible smoke using invisible helipads with fire
-    for "_i" from 1 to 4 do {
-        // Scatter smoke sources around the building
-        private _smokePos = [
-            (_buildingPos select 0) + (random 20 - 10),
-            (_buildingPos select 1) + (random 20 - 10),
-            (_buildingPos select 2)
-        ];
-        
-        // Create invisible helipad for long-distance fire/smoke
-        private _helipad = "Land_HelipadEmpty_F" createVehicle _smokePos;
-        _helipad setPos _smokePos;
-        _helipad inflame true; // This creates fire visible from aircraft
-        _helipad setDamage 1; // Make it burn
-        
-        _effects pushBack _helipad;
-    };
-    
-    // Create vehicle wrecks for thick black smoke (visible from aircraft)
-    for "_i" from 1 to 3 do {
-        private _firePos = [
-            (_buildingPos select 0) + (random 25 - 12.5),
-            (_buildingPos select 1) + (random 25 - 12.5),
-            (_buildingPos select 2)
-        ];
-        
-        // Create invisible burning vehicle for long-distance smoke
-        private _wreck = "Land_Wreck_Car_F" createVehicle _firePos;
-        _wreck setPos _firePos;
-        _wreck setDamage 1;
-        _wreck inflame true;
-        
-        _effects pushBack _wreck;
-    };
-    
-    // Create additional fire sources for close-up detail
-    for "_i" from 1 to (2 + (random 3)) do {
-        private _firePos = [
-            (_buildingPos select 0) + (random 30 - 15),
-            (_buildingPos select 1) + (random 30 - 15),
-            (_buildingPos select 2)
-        ];
-        
-        // Use fuel barrels for realistic industrial fire
-        private _barrel = "Land_MetalBarrel_F" createVehicle _firePos;
-        _barrel setPos _firePos;
-        _barrel setDamage 1;
-        _barrel inflame true;
-        
-        _effects pushBack _barrel;
-    };
-    
-    // Create smoke columns using larger particle effects
-    for "_i" from 1 to 2 do {
-        private _smokePos = [
-            (_buildingPos select 0) + (random 15 - 7.5),
-            (_buildingPos select 1) + (random 15 - 7.5),
-            (_buildingPos select 2) + 5
-        ];
-        
-        // Create large smoke source visible from distance
-        private _smokeSource = "#particlesource" createVehicle _smokePos;
-        _smokeSource setParticleClass "BigDestructionSmoke";
-        _smokeSource setDropInterval 0.03;
-        _smokeSource setParticleRandom [5, [2, 2, 8], [0, 0, 0], 0, 0.5, [0, 0, 0, 0], 0, 0];
-        
-        _effects pushBack _smokeSource;
-    };
-    
-    // Auto-cleanup after 10 minutes
-    [_effects] spawn {
-        params ["_effectObjects"];
-        sleep 600; // 10 minutes
-        
-        {
-            if (!isNull _x) then {
-                deleteVehicle _x;
-            };
-        } forEach _effectObjects;
-        
-        systemChat "[Resources] Destruction effects cleaned up after 10 minutes";
-    };
-    
-    _effects
-};
-
 // Find resource buildings around RES markers only (1km radius)
 RES_fnc_findResourceBuildings = {
     private _resourceBuildings = createHashMap;
@@ -325,9 +411,47 @@ RES_fnc_findResourceBuildings = {
     _resourceBuildings
 };
 
+// Remove all resource debug markers created by this script
+RES_fnc_clearResourceDebugMarkers = {
+    {
+        if (_x find RES_debugMarkerPrefix == 0) then {
+            deleteMarker _x;
+        };
+    } forEach allMapMarkers;
+};
+
+// Create or update a debug marker for a resource object with ownership info
+RES_fnc_markResourceObject = {
+    params ["_building", "_buildingType", "_owner", "_sourceMarker"];
+
+    private _pos = getPosATL _building;
+    private _markerName = format ["%1%2", RES_debugMarkerPrefix, str _building];
+
+    // Recreate marker each tick after cleanup; deterministic name helps avoid duplicates per tick.
+    private _marker = createMarker [_markerName, _pos];
+    _marker setMarkerType "mil_dot";
+    _marker setMarkerSize [0.6, 0.6];
+
+    private _markerColor = switch (_owner) do {
+        case "BLUFOR": {"ColorBlue"};
+        case "OPFOR": {"ColorRed"};
+        case "INDEP": {"ColorGreen"};
+        default {"ColorWhite"};
+    };
+    _marker setMarkerColor _markerColor;
+
+    private _status = if ((damage _building < 0.9) && !isNull _building) then {"ALIVE"} else {"DESTROYED"};
+    _marker setMarkerText format ["%1 | %2 | %3", _owner, _status, _sourceMarker];
+};
+
 // Production tick - assign buildings based on RES marker sector control
 RES_fnc_productionTick = {
     systemChat "[Resources] Starting production tick - RES marker based...";
+
+    // Refresh debug markers each tick so current ownership/status is visible.
+    if (RES_debugObjectMarkers) then {
+        [] call RES_fnc_clearResourceDebugMarkers;
+    };
     
     // Get all RES markers and their sector control
     private _resMarkers = allMapMarkers select {_x find "RES" >= 0};
@@ -340,6 +464,18 @@ RES_fnc_productionTick = {
     private _factionBuildings = createHashMap;
     _factionBuildings set ["BLUFOR", createHashMap];
     _factionBuildings set ["OPFOR", createHashMap];
+
+    // Per-cycle telemetry
+    RES_lastCycleEvents = [];
+    RES_lastCycleObjectDelta = createHashMap;
+    RES_lastCycleResourceDelta = createHashMap;
+    RES_lastCycleObjectDelta set ["BLUFOR", [] call RES_fnc_zeroResourceVector];
+    RES_lastCycleObjectDelta set ["OPFOR", [] call RES_fnc_zeroResourceVector];
+    RES_lastCycleResourceDelta set ["BLUFOR", [] call RES_fnc_zeroResourceVector];
+    RES_lastCycleResourceDelta set ["OPFOR", [] call RES_fnc_zeroResourceVector];
+    RES_resourceObjectsSnapshot = createHashMap;
+
+    private _processedBuildings = createHashMap;
     
     {
         private _resourceType = _x;
@@ -373,21 +509,66 @@ RES_fnc_productionTick = {
                     {
                         private _building = _x;
                         private _buildingKey = str _building;
+                        if (_processedBuildings getOrDefault [_buildingKey, false]) then { continue; };
+                        _processedBuildings set [_buildingKey, true];
+
                         private _wasAlive = RES_buildingStates getOrDefault [_buildingKey, true];
                         private _isAlive = (damage _building < 0.9) && !isNull _building;
+                        private _grid = mapGridPosition _building;
+
+                        private _objExportKey = [_building] call RES_fnc_getObjectExportKey;
+                        RES_resourceObjectsSnapshot set [_objExportKey, [
+                            _buildingType,
+                            _grid,
+                            _sectorControl,
+                            _isAlive,
+                            _markerName,
+                            _resourceIndex,
+                            _pointsPerBuilding,
+                            damage _building,
+                            time
+                        ]];
+
+                        if (RES_debugObjectMarkers) then {
+                            [_building, _buildingType, _sectorControl, _markerName] call RES_fnc_markResourceObject;
+                        };
                         
                         // Check if building was just destroyed
                         if (_wasAlive && !_isAlive) then {
                             systemChat format ["[Resources] BUILDING DESTROYED: %1 at %2 (controlled by %3)", _buildingType, _markerName, _sectorControl];
-                            
-                            // Create destruction effects (smoke and fire)
-                            [_building, _buildingType] call RES_fnc_createDestructionEffects;
-                            
+
                             // Penalize the controlling faction
-                            private _deductAmount = _pointsPerBuilding * 3;
+                            private _deductAmount = RES_buildingDestructionPenalty getOrDefault [_buildingType, _pointsPerBuilding * 3];
                             [_sectorControl, _resourceIndex, -_deductAmount] call RES_fnc_modifyResource;
+                            [RES_lastCycleResourceDelta, _sectorControl, _resourceIndex, -_deductAmount] call RES_fnc_addDelta;
+                            [RES_lastCycleObjectDelta, _sectorControl, _resourceIndex, -_pointsPerBuilding] call RES_fnc_addDelta;
+
+                            RES_lastCycleEvents pushBack [
+                                "DESTROYED",
+                                _sectorControl,
+                                RES_resourceNames select _resourceIndex,
+                                -_deductAmount,
+                                _buildingType,
+                                _grid,
+                                _markerName,
+                                time
+                            ];
                             
                             _destroyedBuildings = _destroyedBuildings + 1;
+                        };
+
+                        if (!_wasAlive && _isAlive) then {
+                            [RES_lastCycleObjectDelta, _sectorControl, _resourceIndex, _pointsPerBuilding] call RES_fnc_addDelta;
+                            RES_lastCycleEvents pushBack [
+                                "RESTORED",
+                                _sectorControl,
+                                RES_resourceNames select _resourceIndex,
+                                _pointsPerBuilding,
+                                _buildingType,
+                                _grid,
+                                _markerName,
+                                time
+                            ];
                         };
                         
                         // Update building state
@@ -429,12 +610,24 @@ RES_fnc_productionTick = {
                 
                 private _totalProduction = _buildingCount * _pointsPerBuilding;
                 [_faction, _resourceIndex, _totalProduction] call RES_fnc_modifyResource;
+                [RES_lastCycleResourceDelta, _faction, _resourceIndex, _totalProduction] call RES_fnc_addDelta;
             };
         } forEach (keys RES_buildingProduction);
         
     } forEach ["BLUFOR", "OPFOR"];
+
+    if (RES_debugObjectMarkers) then {
+        [RES_debugMarkerDuration] spawn {
+            params ["_duration"];
+            sleep _duration;
+            [] call RES_fnc_clearResourceDebugMarkers;
+        };
+    };
     
     systemChat "[Resources] Production tick completed - RES marker based";
+
+    // Export immediate post-cycle snapshot including events and deltas.
+    [] call RES_fnc_exportResourcesSnapshot;
 };
 
 // ============================================================================
@@ -553,12 +746,16 @@ publicVariable "RES_fnc_showStatus";
 publicVariable "RES_fnc_findResourceBuildings";
 publicVariable "RES_fnc_productionTick";
 publicVariable "RES_fnc_getSectorControl";
+publicVariable "RES_fnc_clearResourceDebugMarkers";
+publicVariable "RES_fnc_markResourceObject";
+publicVariable "RES_fnc_exportResourcesSnapshot";
 publicVariable "RES_buildingProduction";
+publicVariable "RES_buildingDestructionPenalty";
 
-// Start production loop (every 10 minutes)
+// Start production loop (every 5 minutes)
 [] spawn {
     while {true} do {
-        sleep 600; // 10 minutes
+        sleep 300; // 5 minutes
         [] call RES_fnc_productionTick;
     };
 };
@@ -567,7 +764,7 @@ publicVariable "RES_buildingProduction";
 [] call RES_fnc_showResourceStatus;
 
 systemChat "[Resources] Basic Resource System initialized!";
-systemChat "[Resources] RES marker-based production active - 10 minute intervals";
+systemChat "[Resources] RES marker-based production active - 5 minute intervals";
 systemChat "[Resources] Place RES markers near industrial areas for resource generation";
 systemChat "Use [] call RES_fnc_showStatus to view resources";
 systemChat "Resource indices: 0=Fuel, 1=Supplies, 2=Fabrication, 3=Manpower, 4=Electricity";

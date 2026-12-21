@@ -20,9 +20,11 @@ params [["_mode", "start"]];
 
 // Initialize global variables
 if (isNil "radar_monitoring_active") then { radar_monitoring_active = false; };
-if (isNil "radar_monitoring_interval") then { radar_monitoring_interval = 30; };
+if (isNil "radar_monitoring_interval") then { radar_monitoring_interval = 5; }; // 5 seconds
+if (isNil "radar_response_interval") then { radar_response_interval = 15; }; // 15 seconds
 if (isNil "radar_east_assignedPlanes") then { radar_east_assignedPlanes = []; };
 if (isNil "radar_east_opforCoefficient") then { radar_east_opforCoefficient = 2; };
+if (isNil "radar_debug_chat") then { radar_debug_chat = false; }; // Debug chat disabled by default
 
 // Function: Pool detection around radar objects (like the working script)
 radar_fnc_poolDetection = {
@@ -120,14 +122,16 @@ radar_fnc_getFactionData = {
 
 // Function: Display status
 radar_fnc_showStatus = {
+    if (!radar_debug_chat) exitWith {};
+
     systemChat "=== RADAR SYSTEM STATUS ===";
-    
+
     if (!isNil "radar_monitoring_active" && radar_monitoring_active) then {
         systemChat "✓ Active monitoring running";
     } else {
         systemChat "✗ Active monitoring stopped";
     };
-    
+
     // Scan each air marker
     for "_i" from 1 to 6 do {
         private _markerName = format ["air_marker_%1", _i];
@@ -276,7 +280,7 @@ radar_fnc_opforResponse = {
             };
         } forEach _allOpforRadars;
 
-        sleep 2; // Check every 2 seconds for faster response
+        sleep radar_response_interval;
     };
 };
 
